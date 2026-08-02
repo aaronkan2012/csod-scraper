@@ -27,9 +27,19 @@ cd /Users/aaronkannonadmin/Documents/Projects/csod-scraper && python3 -m venv ve
 ```
 
 That puts a `csod-scrape` command in `./venv/bin/`, so you can run it from any
-directory. `ffmpeg` is already on your machine. The optional extras
-(`pip install -e '.[whisper]'`, `'.[ocr]'`) are deferred until `probe` tells
-you which one you actually need.
+directory. `ffmpeg` is already on your machine.
+
+`faster-whisper`, `pytesseract` and `Pillow` are already installed in the venv.
+The one remaining piece is the tesseract binary for OCR — `brew install
+tesseract` failed here because Homebrew doesn't have write access to
+`/usr/local`, which needs your password:
+
+```bash
+sudo chown -R $(whoami) /usr/local/Cellar /usr/local/bin /usr/local/etc /usr/local/include /usr/local/lib /usr/local/opt /usr/local/sbin /usr/local/share /usr/local/var/homebrew && brew install tesseract
+```
+
+Skip that until `probe` says you have silent slide videos — OCR is the only
+route that needs it.
 
 ## Using it
 
@@ -94,23 +104,46 @@ Nav chrome and footers get stripped automatically — any line appearing on more
 than 60% of screens is treated as boilerplate and dropped, which beats
 maintaining selector blocklists per player.
 
-**Videos.** Three routes, tried best-first:
+**Videos.** A narrated deck carries *two different bodies of text*, so the
+scraper captures both rather than taking whichever it finds first:
+
+**What was said** — one of:
 
 1. **Caption track** (`.vtt`/`.srt`) — perfect text, instant, no extra installs.
    Found by watching network traffic rather than parsing the player, so it works
    regardless of which player your tenant uses.
-2. **Whisper** on the audio — good quality, slow. For narrated decks.
-3. **OCR** of slide keyframes — last resort, for silent slide videos. It
-   samples at 1 fps and runs `mpdecimate` to drop near-duplicate frames, so a
-   40-minute deck becomes ~one image per slide instead of thousands. (ffmpeg's
-   scene detection was tried first and rejected: on a 3-slide test deck it
-   caught only one of two hard cuts at every threshold, and it structurally
-   cannot fire on frame 0, so the title slide was always lost.)
+2. **Whisper** on the audio — good quality, slow. Used only when there's no
+   caption track.
 
-Each output file records which route produced it in the front matter, plus a
-`confidence` field. OCR output is marked `low` and carries an explicit warning,
-because OCR reliably mangles acronyms, names and numbers — exactly the things a
-wiki needs to get right. Check those against the source before publishing.
+**What was printed on screen** — OCR of slide keyframes, captured *in addition*
+to the narration. It samples at 1 fps and runs `mpdecimate` to drop
+near-duplicate frames, so a 40-minute deck becomes ~one image per slide instead
+of thousands. (ffmpeg's scene detection was tried first and rejected: on a
+3-slide test deck it caught only one of two hard cuts at every threshold, and it
+structurally cannot fire on frame 0, so the title slide was always lost.)
+
+That split matters for your PowerPoints specifically. Presenters say "as you can
+see here" while the slide holds the actual API names, config keys and numbers.
+Transcribing only the audio silently drops exactly the material a wiki needs.
+The two land in separate Markdown sections so you can always tell which is which.
+
+Each file records its route in the front matter plus a `confidence` field. The
+OCR section is always labelled separately and carries a warning, because OCR
+reliably mangles acronyms, names and numbers. Check those against the source
+before publishing.
+
+### Whisper needs to download its model
+
+The first transcription pulls model weights from `huggingface.co`. **That host
+is unreachable from this machine** — I hit it during testing — so if your work
+network blocks it too, transcription will fail. It fails *safely*: the run
+records a warning, skips narration for the remaining modules rather than
+retrying a 60-second timeout per video, and keeps going. If you need it, fetch
+the model somewhere with access and point at the directory:
+
+```bash
+./venv/bin/csod-scrape scrape --whisper-model /path/to/faster-whisper-small
+```
 
 ## Output
 
@@ -124,11 +157,18 @@ confidence: high
 
 # Intro to Kafka Streams
 
-## Transcript (from the player's caption track — high fidelity)
+## Narration (from the player's caption track — high fidelity)
+...
+
+## On-slide text (OCR — lower fidelity, verify names/numbers/acronyms)
 ...
 ```
 
-Plus `output/manifest.json` listing everything scraped and how.
+Plus `output/manifest.json`, which lists what was scraped **and a `failures`
+array** for modules that produced no text. Nothing is dropped silently — a
+missing module you don't know about is the worst outcome when you're building
+a wiki from this, so failures are printed at the end of the run and kept in the
+manifest with their reason.
 
 ## Two things worth knowing before you run it
 
@@ -170,11 +210,15 @@ acceptable-use policy before step 4, not step 1.
 cd /Users/aaronkannonadmin/Documents/Projects/csod-scraper && ./venv/bin/python tests/run_tests.py
 ```
 
-40 checks against a local fake SCORM module, a video page with a caption track,
-and a fake CSOD transcript listing — served from `tests/fixture/` on a random
-local port. It never touches your work server. Re-run it after you adjust
-`NEXT_SELECTORS` or `LO_PATTERNS`; it will catch a tweak that stops the walker
-finding slides, and it asserts that the walker never clicks Submit.
+56 checks against a local fake SCORM module, a video page with a caption track,
+a narrated slide deck, and a fake CSOD transcript listing — all served from
+`tests/fixture/` on a random local port. It never touches your work server.
+Fixtures are generated on first run with ffmpeg and macOS `say`.
+
+Re-run it after you adjust `NEXT_SELECTORS` or `LO_PATTERNS`. It will catch a
+tweak that stops the walker finding slides, and it asserts the walker never
+clicks Submit, that a dead link can't poison the next module, and that failed
+modules still get recorded.
 
 ## When it doesn't work
 
