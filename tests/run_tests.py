@@ -68,11 +68,13 @@ def main() -> int:
     base, httpd = serve()
     try:
         import test_extraction
+        import test_resilience
         import test_video_and_discovery
 
         failures = []
         failures += test_extraction.run(base)
         failures += test_video_and_discovery.run(base)
+        failures += test_resilience.run(base)
     finally:
         httpd.shutdown()
 

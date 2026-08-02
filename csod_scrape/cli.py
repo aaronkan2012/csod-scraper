@@ -38,6 +38,48 @@ def _target_id(url: str) -> str:
     return hashlib.sha1(url.encode("utf-8")).hexdigest()
 
 
+def _goto(page, url: str, attempts: int = 2) -> bool:
+    """Navigate, leaving the tab in a clean state whether or not it worked.
+
+    A failed goto parks the tab on chrome-error://, and Playwright then fails
+    the *next* goto with "interrupted by another navigation". Without the
+    about:blank reset, one dead link cascades and kills every module behind it.
+    """
+    last = ""
+    for attempt in range(attempts):
+        try:
+            page.goto(url, wait_until="domcontentloaded")
+            return True
+        except Exception as exc:
+            # Playwright's exception class is just "Error"; the message is what
+            # tells you whether it was a timeout, DNS, or an expired session.
+            text = str(exc).strip()
+            last = text.splitlines()[0] if text else type(exc).__name__
+            try:
+                page.goto("about:blank")
+            except Exception:
+                pass
+            if attempt + 1 < attempts:
+                page.wait_for_timeout(500)
+    page._last_goto_error = last
+    return False
+
+
+def _stub(target: dict) -> dict:
+    """Minimal record for a module we couldn't extract.
+
+    Failures must stay visible. Silently dropping a module is the worst outcome
+    for this job -- you end up building a wiki with a hole in it and no way to
+    know which module is missing.
+    """
+    return {
+        "id": _target_id(target["url"]),
+        "title": target.get("title") or "untitled",
+        "url": target["url"],
+        "kind": target.get("kind", "unknown"),
+    }
+
+
 def _load_targets(path: Path) -> list[dict]:
     if not path.exists():
         sys.exit(f"No targets file at {path}. Run `discover` first, or write one by hand.")
@@ -204,6 +246,7 @@ def cmd_scrape(args: argparse.Namespace) -> None:
     scratch = Path(args.work_dir)
     scratch.mkdir(parents=True, exist_ok=True)
     entries: list[dict] = []
+    failures: list[dict] = []
 
     print(f"Scraping {len(targets)} module(s) -> {out_dir}\n")
     with Session(Path(args.profile), headless=args.headless) as session:
@@ -213,7 +256,12 @@ def cmd_scrape(args: argparse.Namespace) -> None:
         for n, target in enumerate(targets, 1):
             print(f"[{n}/{len(targets)}] {target['title']}")
             record = _scrape_one(session, page, target, args, cookiefile, scratch)
-            if record is None:
+            if record is None or record.get("error"):
+                failures.append({
+                    "title": target.get("title", "untitled"),
+                    "url": target["url"],
+                    "error": (record or {}).get("error", "unknown failure"),
+                })
                 continue
             path = write_module(out_dir, record)
             entries.append({
@@ -226,25 +274,32 @@ def cmd_scrape(args: argparse.Namespace) -> None:
             print(f"    -> {path.name} ({record['text_source']}, {record['confidence']} confidence)")
             time.sleep(args.delay / 1000)
 
-    if entries:
-        manifest = update_manifest(out_dir, entries)
+    if entries or failures:
+        manifest = update_manifest(out_dir, entries, failures)
         print(f"\nDone. {len(entries)} module(s) written. Manifest: {manifest}")
     else:
         print("\nNothing was written.")
 
+    if failures:
+        print(f"\n{len(failures)} module(s) produced no text -- listed under "
+              f"`failures` in the manifest so they don't go missing quietly:")
+        for failure in failures:
+            print(f"  - {failure['title']}: {failure['error']}")
+        print("  Re-run these visibly (drop --headless) to see where they stall.")
+
 
 def _scrape_one(session, page, target, args, cookiefile, scratch) -> dict | None:
     session.capture.reset()
-    try:
-        page.goto(target["url"], wait_until="domcontentloaded")
-    except Exception as exc:
-        print(f"    ! failed to open: {type(exc).__name__}")
-        return None
+    if not _goto(page, target["url"]):
+        detail = getattr(page, "_last_goto_error", "unknown error")
+        print(f"    ! failed to open: {detail}")
+        return {"error": f"failed to open: {detail}", **_stub(target)}
     settle(page)
 
     player = launch_player(page)
     warnings: list[str] = []
-    transcript = ""
+    transcript = ""      # what was said: caption track or Whisper
+    slide_text = ""      # what was printed on screen: OCR
     text_source = "page-text"
     confidence = "high"
 
@@ -271,7 +326,13 @@ def _scrape_one(session, page, target, args, cookiefile, scratch) -> dict | None
         if not transcript:
             warnings.append("caption tracks were advertised but could not be fetched")
 
-    if not transcript and media_assets and args.video_text not in ("none", "captions"):
+    # A narrated deck carries two *different* bodies of text: what the speaker
+    # says, and what's printed on the slide. Presenters say "as you can see
+    # here" while the slide holds the API names and config keys, so taking
+    # whichever route fires first would quietly lose half the content. We take
+    # both and keep them in separate sections.
+    need_media = args.video_text not in ("none",)
+    if need_media and media_assets and (not transcript or args.video_text in ("whisper", "ocr")):
         video_path = media.download(
             media_assets[0].url,
             scratch / f"{_target_id(target['url'])[:12]}.mp4",
@@ -283,40 +344,73 @@ def _scrape_one(session, page, target, args, cookiefile, scratch) -> dict | None
         else:
             info = media.probe(video_path)
             want = args.video_text
-            if info.has_audio and want in ("auto", "whisper"):
-                if media.whisper_available():
-                    print("    transcribing audio (this takes a while)...")
-                    transcript = media.transcribe(video_path, args.whisper_model)
-                    text_source = "whisper"
-                    confidence = "medium"
+
+            # Narration, only if captions didn't already give us better text.
+            if not transcript and info.has_audio and want in ("auto", "whisper"):
+                if getattr(args, "_whisper_broken", False):
+                    warnings.append("narration skipped: Whisper failed earlier in this run")
+                elif media.whisper_available():
+                    print("    transcribing narration (this takes a while)...")
+                    try:
+                        transcript = media.transcribe(video_path, args.whisper_model)
+                        text_source = "whisper"
+                        confidence = "medium"
+                    except Exception as exc:
+                        # The first run downloads model weights from Hugging
+                        # Face. Plenty of corporate networks block that, and an
+                        # unhandled raise here would abort the whole run and
+                        # lose every module still queued behind it.
+                        #
+                        # Latch the failure: the HF lookup hangs ~60s before
+                        # giving up, so retrying per video would waste an hour
+                        # across a large batch to learn the same thing 50 times.
+                        args._whisper_broken = True
+                        warnings.append(f"narration transcription failed: {exc.__class__.__name__}")
+                        print(f"    ! transcription failed ({exc.__class__.__name__});"
+                              " skipping narration for the rest of this run")
                 else:
                     warnings.append("video has narration but faster-whisper isn't installed")
-            if not transcript and info.has_video and want in ("auto", "ocr"):
+
+            # On-slide text, in addition to whatever narration we got.
+            if info.has_video and want in ("auto", "ocr"):
                 if media.ocr_available():
                     print("    OCR'ing slide frames...")
-                    frames_dir = scratch / f"frames-{_target_id(target['url'])[:12]}"
-                    frames = media.extract_keyframes(video_path, frames_dir)
-                    transcript = media.ocr_frames(frames)
-                    text_source = "ocr"
-                    confidence = "low"
-                    warnings.append(
-                        "text came from OCR — verify names, numbers and acronyms "
-                        "against the source before trusting them"
-                    )
-                else:
+                    try:
+                        frames_dir = scratch / f"frames-{_target_id(target['url'])[:12]}"
+                        frames = media.extract_keyframes(video_path, frames_dir)
+                        slide_text = media.ocr_frames(frames)
+                        if slide_text:
+                            warnings.append(
+                                "the slide-text section came from OCR — verify names, "
+                                "numbers and acronyms against the source"
+                            )
+                    except Exception as exc:
+                        warnings.append(f"slide OCR failed: {exc.__class__.__name__}")
+                        print(f"    ! OCR failed ({exc.__class__.__name__}), continuing")
+                elif not transcript:
                     warnings.append("silent slide video but tesseract/pytesseract isn't installed")
+
             if not args.keep_video:
                 video_path.unlink(missing_ok=True)
 
-    if not slide_texts and not transcript:
-        fallback = frame_texts(player)
+    if not slide_texts and not transcript and not slide_text:
+        # Be permissive here: at this point anything beats nothing.
+        fallback = frame_texts(player, min_chars=10)
         if fallback:
             slide_texts = [t for _, t in fallback]
             warnings.append("only captured a single static screen; module may not have loaded")
             confidence = "low"
         else:
-            print("    ! no text extracted, skipping")
-            return None
+            reason = "no text extracted"
+            if media_assets:
+                reason += " (video was found but produced no transcript)"
+            print(f"    ! {reason}")
+            if player is not page:
+                player.close()
+            return {"error": reason, "warnings": warnings, **_stub(target)}
+
+    if slide_text:
+        text_source = f"{text_source}+ocr" if transcript else "ocr"
 
     if player is not page:
         player.close()
@@ -328,6 +422,7 @@ def _scrape_one(session, page, target, args, cookiefile, scratch) -> dict | None
         "kind": target.get("kind", "unknown"),
         "slides": slide_texts,
         "transcript": transcript,
+        "slide_text": slide_text,
         "text_source": text_source,
         "confidence": confidence,
         "warnings": warnings,
@@ -372,8 +467,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_scr.add_argument("--headless", action="store_true")
     p_scr.add_argument("--video-text", choices=["auto", "captions", "whisper", "ocr", "none"],
                        default="auto", help="how to get text out of videos")
-    p_scr.add_argument("--whisper-model", default="small",
-                       choices=["tiny", "base", "small", "medium", "large-v3"])
+    p_scr.add_argument("--whisper-model", default="small", metavar="NAME_OR_PATH",
+                       help="tiny|base|small|medium|large-v3, or a path to an "
+                            "already-downloaded model directory (useful if your "
+                            "network blocks huggingface.co)")
     p_scr.add_argument("--max-slides", type=int, default=200)
     p_scr.add_argument("--settle", type=int, default=900, help="ms to wait after each click")
     p_scr.add_argument("--media-wait", type=int, default=6000)

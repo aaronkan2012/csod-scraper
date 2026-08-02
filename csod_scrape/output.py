@@ -45,13 +45,24 @@ def write_module(out_dir: Path, record: dict) -> Path:
             lines.append(f"> - {warning}")
         lines.append("")
 
+    # Narration and on-slide text are kept apart on purpose. They differ in
+    # both content and reliability, and a reader (human or LLM) needs to know
+    # which one a given claim came from.
     if record.get("transcript"):
         label = {
-            "captions": "Transcript (from the player's caption track — high fidelity)",
-            "whisper": "Transcript (speech-to-text — expect occasional misheard terms)",
-            "ocr": "Slide text (OCR — expect character-level errors, verify names/numbers)",
-        }.get(record.get("text_source", ""), "Transcript")
+            "captions": "Narration (from the player's caption track — high fidelity)",
+            "whisper": "Narration (speech-to-text — expect occasional misheard terms)",
+        }.get(record.get("transcript_source") or record.get("text_source", "").split("+")[0],
+              "Narration")
         lines += [f"## {label}", "", record["transcript"].strip(), ""]
+
+    if record.get("slide_text"):
+        lines += [
+            "## On-slide text (OCR — lower fidelity, verify names/numbers/acronyms)",
+            "",
+            record["slide_text"].strip(),
+            "",
+        ]
 
     slides = record.get("slides", [])
     if slides:
@@ -63,12 +74,14 @@ def write_module(out_dir: Path, record: dict) -> Path:
     return path
 
 
-def update_manifest(out_dir: Path, entries: list[dict]) -> Path:
+def update_manifest(out_dir: Path, entries: list[dict], failures: list[dict] | None = None) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / "manifest.json"
     payload = {
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "count": len(entries),
         "modules": entries,
+        "failures": failures or [],
     }
     path.write_text(json.dumps(payload, indent=2), encoding="utf-8")
     return path
