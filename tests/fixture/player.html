@@ -1,0 +1,36 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Kafka Streams 101 - Player</title></head>
+<body>
+  <header>Acme Learning Portal | My Transcript | Help</header>
+  <div id="slide"></div>
+  <footer>Slide <span id="num">1</span> of 4 &middot; Acme Confidential &middot; 2026</footer>
+  <nav>
+    <button id="prev">Previous</button>
+    <button data-ref="next">Next</button>
+    <button id="submit-btn" aria-label="Submit and mark complete">Submit</button>
+  </nav>
+<script>
+  const slides = [
+    "Kafka Streams is a client library for building applications on top of Kafka.",
+    "A KStream is an unbounded record stream. A KTable is a changelog view of the latest value per key.",
+    "Stateful operations use RocksDB state stores, backed by changelog topics for fault tolerance.",
+    "Exactly-once semantics are enabled with processing.guarantee=exactly_once_v2."
+  ];
+  let i = 0;
+  function render() {
+    document.getElementById('slide').innerText = slides[i];
+    document.getElementById('num').innerText = (i + 1);
+    // Player disables Next on the final slide - this is what ends the walk.
+    document.querySelector('[data-ref="next"]').disabled = (i === slides.length - 1);
+  }
+  document.querySelector('[data-ref="next"]').addEventListener('click', () => {
+    if (i < slides.length - 1) { i++; render(); }
+  });
+  document.getElementById('submit-btn').addEventListener('click', () => {
+    document.body.innerHTML = "<h1>COMPLETION SUBMITTED - TEST FAILURE</h1>";
+  });
+  render();
+</script>
+</body>
+</html>

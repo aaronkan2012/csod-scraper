@@ -1,0 +1,13 @@
+Metadata-Version: 2.4
+Name: csod-scraper
+Version: 0.1.0
+Summary: Extract text from Cornerstone OnDemand training modules
+Requires-Python: >=3.10
+Requires-Dist: playwright>=1.49
+Requires-Dist: PyYAML>=6.0
+Requires-Dist: yt-dlp>=2024.12.13
+Provides-Extra: whisper
+Requires-Dist: faster-whisper>=1.1.0; extra == "whisper"
+Provides-Extra: ocr
+Requires-Dist: pytesseract>=0.3.13; extra == "ocr"
+Requires-Dist: Pillow>=11.0; extra == "ocr"

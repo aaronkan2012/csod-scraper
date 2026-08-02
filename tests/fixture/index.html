@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Kafka Streams 101</title></head>
+<body>
+  <h1>Kafka Streams 101</h1>
+  <p>Elective &middot; 20 minutes</p>
+  <button id="launch">Launch</button>
+  <div id="host"></div>
+<script>
+  // Mimics CSOD: the SCORM content only mounts after you click Launch.
+  document.getElementById('launch').addEventListener('click', () => {
+    const f = document.createElement('iframe');
+    f.src = 'player.html';
+    f.width = 1000; f.height = 600;
+    document.getElementById('host').appendChild(f);
+  });
+</script>
+</body>
+</html>

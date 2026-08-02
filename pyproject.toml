@@ -1,0 +1,26 @@
+[project]
+name = "csod-scraper"
+version = "0.1.0"
+description = "Extract text from Cornerstone OnDemand training modules"
+requires-python = ">=3.10"
+dependencies = [
+    "playwright>=1.49",
+    "PyYAML>=6.0",
+    "yt-dlp>=2024.12.13",
+]
+
+[project.optional-dependencies]
+# Narrated video with no caption track.
+whisper = ["faster-whisper>=1.1.0"]
+# Silent slide video. Also needs the binary: brew install tesseract
+ocr = ["pytesseract>=0.3.13", "Pillow>=11.0"]
+
+[project.scripts]
+csod-scrape = "csod_scrape.cli:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["csod_scrape"]
